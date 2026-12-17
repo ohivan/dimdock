@@ -123,18 +123,73 @@ public sealed class AppSettingsAndHelpersTests : IDisposable
 
         if (useDwmBackdrop)
         {
-            Assert.True(palette.BodyTint.A < 0xE0,
+            Assert.True(palette.BodyTint.A < 0xFF,
                 $"Expected translucent body over DWM Acrylic, got alpha {palette.BodyTint.A}");
-            Assert.True(palette.FooterTint.A > 0 && palette.FooterTint.A < 0xE0,
+            Assert.True(palette.FooterTint.A > 0 && palette.FooterTint.A < 0xFF,
                 $"Expected translucent footer over DWM Acrylic, got alpha {palette.FooterTint.A}");
-            Assert.True(palette.Divider.A > 0 && palette.Divider.A < 0xE0,
+            Assert.True(palette.Divider.A > 0 && palette.Divider.A < 0xFF,
                 $"Expected translucent divider over DWM Acrylic, got alpha {palette.Divider.A}");
         }
         else
         {
             Assert.Equal(0xFF, palette.BodyTint.A);
+            Assert.Equal(0xFF, palette.Divider.A);
             Assert.Equal(0xFF, palette.FooterTint.A);
         }
+    }
+
+    [Fact]
+    public void SystemThemeService_ComputeFlyoutPalette_DarkAcrylicMatchesNativeShellAcrossBlackAndWhiteBackgrounds()
+    {
+        var palette = SystemThemeService.ComputeFlyoutPalette(
+            isDark: true,
+            useDwmBackdrop: true,
+            isTransparencyEnabled: true);
+
+        // Measured raw DWMSBT_TRANSIENTWINDOW output in dark mode: ~53 over black, ~145 over white.
+        static double CompositeWithNoise(ArgbColor tint, double dwmBackdrop)
+        {
+            double a = tint.A / 255.0;
+            double outA = 0.02 + (a * 0.98);
+            double outPremul = 2.55 + (a * tint.R * 0.98);
+            return outPremul + ((1.0 - outA) * dwmBackdrop);
+        }
+
+        static double CompositeNoNoise(ArgbColor tint, double dwmBackdrop)
+        {
+            double a = tint.A / 255.0;
+            return (a * tint.R) + ((1.0 - a) * dwmBackdrop);
+        }
+
+        double bodyBlack = CompositeWithNoise(palette.BodyTint, 53.0);
+        double bodyWhite = CompositeWithNoise(palette.BodyTint, 145.0);
+        double footerBlack = CompositeWithNoise(palette.FooterTint, 53.0);
+        double footerWhite = CompositeWithNoise(palette.FooterTint, 145.0);
+        double dividerBlack = CompositeNoNoise(palette.Divider, 53.0);
+        double dividerWhite = CompositeNoNoise(palette.Divider, 145.0);
+
+        Assert.InRange(bodyBlack, 39.0, 44.0);
+        Assert.InRange(bodyWhite, 48.0, 53.0);
+        Assert.InRange(footerBlack, 30.0, 35.0);
+        Assert.InRange(footerWhite, 39.0, 44.0);
+        Assert.InRange(dividerBlack, 27.0, 32.0);
+        Assert.InRange(dividerWhite, 36.0, 41.0);
+        Assert.True(bodyWhite - bodyBlack <= 12.0, $"Body shifted too much across backgrounds: {bodyWhite - bodyBlack:F1}");
+        Assert.True(footerWhite - footerBlack <= 12.0, $"Footer shifted too much across backgrounds: {footerWhite - footerBlack:F1}");
+        Assert.True(dividerBlack < footerBlack && footerBlack < bodyBlack);
+        Assert.True(dividerWhite < footerWhite && footerWhite < bodyWhite);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SystemThemeService_ComputeCompositionFlyoutPalette_UsesTranslucentLayerOverBaseAcrylic(bool isDark)
+    {
+        var palette = SystemThemeService.ComputeCompositionFlyoutPalette(isDark);
+
+        Assert.True(palette.BodyTint.A > 0 && palette.BodyTint.A < 0xFF);
+        Assert.True(palette.Divider.A > 0 && palette.Divider.A < 0xFF);
+        Assert.True(palette.FooterTint.A < 0xFF);
     }
 
     [Fact]

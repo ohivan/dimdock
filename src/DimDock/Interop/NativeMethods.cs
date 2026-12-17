@@ -87,6 +87,7 @@ internal static class NativeMethods
     public const uint WS_EX_TOPMOST = 0x00000008;
     public const int WS_EX_TRANSPARENT = 0x00000020;
     public const int WS_EX_TOOLWINDOW = 0x00000080;
+    public const uint WS_EX_NOREDIRECTIONBITMAP = 0x00200000;
     public const int WS_EX_NOACTIVATE = 0x08000000;
 
     // Class styles
@@ -101,6 +102,7 @@ internal static class NativeMethods
 
     // DWM attributes
     public const int DWMWA_CLOAK = 13;
+    public const int DWMWA_USE_HOSTBACKDROPBRUSH = 17;
     public const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
     public const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
     public const int DWMWA_BORDER_COLOR = 34;

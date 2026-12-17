@@ -98,12 +98,11 @@ public sealed class TrayContextMenu : IDisposable
 
         CloseMenu(raiseClosedEvent: false);
 
-        var palette = _themeService.BuildPalette(useDwmBackdrop: true);
         var items = BuildRootItems();
 
         _rootPopup = new MenuPopup(
             items,
-            palette,
+            _themeService,
             minWidthDip: 216f,
             onItemClicked: HandleItemClick,
             onHoverChanged: HandleRootHoverChanged,
@@ -227,10 +226,9 @@ public sealed class TrayContextMenu : IDisposable
         if (_rootPopup is null || owner.SubItems is null || owner.SubItems.Count == 0) return;
 
         _openSubmenuOwner = owner;
-        var palette = _themeService.BuildPalette(useDwmBackdrop: true);
         _subPopup = new MenuPopup(
             owner.SubItems,
-            palette,
+            _themeService,
             minWidthDip: 148f,
             onItemClicked: HandleItemClick,
             onHoverChanged: null,
@@ -791,13 +789,15 @@ public sealed class TrayContextMenu : IDisposable
         private const nuint AnimTimerId = 1;
 
         private readonly List<MenuItemModel> _items;
-        private readonly ThemePalette _palette;
+        private readonly SystemThemeService _themeService;
+        private ThemePalette _palette;
         private readonly Action<MenuItemModel> _onItemClicked;
         private readonly Action<MenuItemModel?, float>? _onHoverChanged;
         private readonly Action<IntPtr> _onDeactivated;
         private readonly Action _onEscape;
 
         private IntPtr _hwnd;
+        private CompositionAcrylicBackdrop? _compositionAcrylic;
         private IntPtr _d2dFactory;
         private IntPtr _dwriteFactory;
         private IntPtr _rt;
@@ -822,7 +822,7 @@ public sealed class TrayContextMenu : IDisposable
 
         public MenuPopup(
             List<MenuItemModel> items,
-            ThemePalette palette,
+            SystemThemeService themeService,
             float minWidthDip,
             Action<MenuItemModel> onItemClicked,
             Action<MenuItemModel?, float>? onHoverChanged,
@@ -830,7 +830,8 @@ public sealed class TrayContextMenu : IDisposable
             Action onEscape)
         {
             _items = items;
-            _palette = palette;
+            _themeService = themeService;
+            _palette = themeService.BuildPalette(useDwmBackdrop: true);
             _onItemClicked = onItemClicked;
             _onHoverChanged = onHoverChanged;
             _onDeactivated = onDeactivated;
@@ -907,6 +908,10 @@ public sealed class TrayContextMenu : IDisposable
             int heightPx = Math.Max(1, (int)Math.Round(HeightDip * Scale));
 
             uint exStyle = NativeMethods.WS_EX_TOOLWINDOW | NativeMethods.WS_EX_TOPMOST;
+            if (CompositionAcrylicBackdrop.IsSupported)
+            {
+                exStyle |= NativeMethods.WS_EX_NOREDIRECTIONBITMAP;
+            }
             if (!activate)
             {
                 exStyle |= NativeMethods.WS_EX_NOACTIVATE;
@@ -940,7 +945,10 @@ public sealed class TrayContextMenu : IDisposable
             var margins = new MARGINS(-1);
             NativeMethods.DwmExtendFrameIntoClientArea(_hwnd, ref margins);
 
-            int darkMode = _palette.IsDark ? 1 : 0;
+            bool isDark = _themeService.Current.IsAppDark;
+            bool isTransparencyEnabled = _themeService.Current.IsTransparencyEnabled;
+
+            int darkMode = isDark ? 1 : 0;
             NativeMethods.DwmSetWindowAttribute(_hwnd, NativeMethods.DWMWA_USE_IMMERSIVE_DARK_MODE, ref darkMode, sizeof(int));
 
             int cornerPref = NativeMethods.DWMWCP_ROUND;
@@ -949,8 +957,18 @@ public sealed class TrayContextMenu : IDisposable
             int noBorder = NativeMethods.DWMWA_COLOR_NONE;
             NativeMethods.DwmSetWindowAttribute(_hwnd, NativeMethods.DWMWA_BORDER_COLOR, ref noBorder, sizeof(int));
 
-            int backdrop = NativeMethods.DWMSBT_TRANSIENTWINDOW;
-            NativeMethods.DwmSetWindowAttribute(_hwnd, NativeMethods.DWMWA_SYSTEMBACKDROP_TYPE, ref backdrop, sizeof(int));
+            _compositionAcrylic = CompositionAcrylicBackdrop.TryCreate(
+                _hwnd, (uint)widthPx, (uint)heightPx, isDark, isTransparencyEnabled);
+            if (_compositionAcrylic is { IsActive: true })
+            {
+                _palette = _themeService.BuildPalette(useDwmBackdrop: true, useCompositionAcrylic: true);
+            }
+            else
+            {
+                int backdrop = NativeMethods.DWMSBT_TRANSIENTWINDOW;
+                int hrBackdrop = NativeMethods.DwmSetWindowAttribute(_hwnd, NativeMethods.DWMWA_SYSTEMBACKDROP_TYPE, ref backdrop, sizeof(int));
+                _palette = _themeService.BuildPalette(useDwmBackdrop: hrBackdrop == 0, useCompositionAcrylic: false);
+            }
 
             // Cloak while showing, activating, and painting frame 1 so DWM never flashes an unrendered or inactive frame.
             int cloak = 1;
@@ -1034,10 +1052,50 @@ public sealed class TrayContextMenu : IDisposable
         {
             if (_hwnd == IntPtr.Zero || _disposed) return;
 
+            if (_compositionAcrylic is { IsActive: true })
+            {
+                NativeMethods.GetClientRect(_hwnd, out RECT clientRect);
+                uint pixW = (uint)Math.Max(1, clientRect.Width);
+                uint pixH = (uint)Math.Max(1, clientRect.Height);
+                if (!_compositionAcrylic.BeginDraw(pixW, pixH, _dpi, out IntPtr dc)) return;
+
+                IntPtr dcBrush = IntPtr.Zero;
+                IntPtr prevRt = _rt;
+                IntPtr prevSolid = _solidBrush;
+                try
+                {
+                    dcBrush = Direct2D.CreateSolidColorBrush(dc, _palette.TextPrimary);
+                    if (dcBrush == IntPtr.Zero) return;
+                    _rt = dc;
+                    _solidBrush = dcBrush;
+                    RenderItems();
+                }
+                finally
+                {
+                    _rt = prevRt;
+                    _solidBrush = prevSolid;
+                    Direct2D.Release(ref dcBrush);
+                    _compositionAcrylic.EndDraw(ref dc);
+                }
+                return;
+            }
+
             EnsureRenderTarget();
             if (_rt == IntPtr.Zero || _solidBrush == IntPtr.Zero) return;
 
             Direct2D.BeginDraw(_rt);
+            RenderItems();
+
+            int hr = Direct2D.EndDraw(_rt);
+            if (hr == Direct2D.D2DERR_RECREATE_TARGET)
+            {
+                Direct2D.Release(ref _solidBrush);
+                Direct2D.Release(ref _rt);
+            }
+        }
+
+        private void RenderItems()
+        {
             Direct2D.Clear(_rt, ArgbColor.Transparent);
             if (_palette.BodyTint.A > 0)
             {
@@ -1148,13 +1206,6 @@ public sealed class TrayContextMenu : IDisposable
                 }
 
                 y += ItemHeight;
-            }
-
-            int hr = Direct2D.EndDraw(_rt);
-            if (hr == Direct2D.D2DERR_RECREATE_TARGET)
-            {
-                Direct2D.Release(ref _solidBrush);
-                Direct2D.Release(ref _rt);
             }
         }
 
@@ -1387,6 +1438,9 @@ public sealed class TrayContextMenu : IDisposable
             Direct2D.Release(ref _fmtChevron);
             Direct2D.Release(ref _dwriteFactory);
             Direct2D.Release(ref _d2dFactory);
+
+            _compositionAcrylic?.Dispose();
+            _compositionAcrylic = null;
 
             if (_hwnd != IntPtr.Zero)
             {

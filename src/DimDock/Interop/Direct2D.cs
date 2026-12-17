@@ -363,10 +363,10 @@ internal static unsafe class Direct2D
         ((delegate* unmanaged[Stdcall]<IntPtr, D2D1_COLOR_F*, void>)vtbl[8])(brush, &c);
     }
 
-    public static IntPtr CreateNoiseBitmapBrush(IntPtr rt, float dpi)
+    private static readonly byte[] s_noisePixels = GenerateNoisePixels();
+
+    private static byte[] GenerateNoisePixels()
     {
-        // Generate a deterministic 128x128 monochrome Acrylic grain tile (matching WinUI 3's 2% noise overlay)
-        // directly in memory so we never load windowscodecs.dll (WIC) at runtime.
         const int size = 128;
         byte[] pixels = new byte[size * size * 4];
         uint state = 0x5A17C3E1u;
@@ -382,6 +382,15 @@ internal static unsafe class Direct2D
             pixels[idx + 2] = v;
             pixels[idx + 3] = 0xFF;
         }
+        return pixels;
+    }
+
+    public static IntPtr CreateNoiseBitmapBrush(IntPtr rt, float dpi)
+    {
+        // Generate a deterministic 128x128 monochrome Acrylic grain tile (matching WinUI 3's 2% noise overlay)
+        // directly in memory so we never load windowscodecs.dll (WIC) at runtime.
+        const int size = 128;
+        byte[] pixels = s_noisePixels;
 
         var bmpProps = new D2D1_BITMAP_PROPERTIES
         {
@@ -459,6 +468,12 @@ internal static unsafe class Direct2D
         var size = new D2D1_SIZE_U(Math.Max(1u, pixelWidth), Math.Max(1u, pixelHeight));
         void** vtbl = *(void***)rt;
         return ((delegate* unmanaged[Stdcall]<IntPtr, D2D1_SIZE_U*, int>)vtbl[58])(rt, &size);
+    }
+
+    public static void SetTransform(IntPtr rt, D2D1_MATRIX_3X2_F transform)
+    {
+        void** vtbl = *(void***)rt;
+        ((delegate* unmanaged[Stdcall]<IntPtr, D2D1_MATRIX_3X2_F*, void>)vtbl[30])(rt, &transform);
     }
 
     public static void SetTextAntialiasMode(IntPtr rt, uint mode)

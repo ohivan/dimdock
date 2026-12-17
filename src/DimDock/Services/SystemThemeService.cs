@@ -58,10 +58,12 @@ public sealed class SystemThemeService
         return Current;
     }
 
-    internal ThemePalette BuildPalette(bool useDwmBackdrop = true)
+    internal ThemePalette BuildPalette(bool useDwmBackdrop = true, bool useCompositionAcrylic = false)
     {
         var snapshot = Current;
-        var surface = ComputeFlyoutPalette(snapshot.IsAppDark, useDwmBackdrop, snapshot.IsTransparencyEnabled);
+        var surface = useCompositionAcrylic
+            ? ComputeCompositionFlyoutPalette(snapshot.IsAppDark)
+            : ComputeFlyoutPalette(snapshot.IsAppDark, useDwmBackdrop, snapshot.IsTransparencyEnabled);
 
         if (snapshot.IsAppDark)
         {
@@ -113,31 +115,55 @@ public sealed class SystemThemeService
             FooterTint: surface.FooterTint);
     }
 
+    /// <summary>
+    /// Overlay tints rendered by Direct2D over a true Windows.UI.Composition Base Acrylic backdrop
+    /// (Dark: #202020, LuminosityOpacity 0.96, TintOpacity 0.50; Light: #F3F3F3, 0.90, 0.50).
+    /// Matches WinUI 3's LayerFillColorDefault body over pure Base Acrylic footer.
+    /// </summary>
+    internal static FlyoutSurfacePalette ComputeCompositionFlyoutPalette(bool isDark)
+    {
+        return isDark
+            ? new FlyoutSurfacePalette(
+                BodyTint: ArgbColor.FromArgb(0x0B, 0xFF, 0xFF, 0xFF),
+                Divider: ArgbColor.FromArgb(0x16, 0x00, 0x00, 0x00),
+                FooterTint: ArgbColor.Transparent)
+            : new FlyoutSurfacePalette(
+                BodyTint: ArgbColor.FromArgb(0x98, 0xFF, 0xFF, 0xFF),
+                Divider: ArgbColor.FromArgb(0x16, 0x00, 0x00, 0x00),
+                FooterTint: ArgbColor.FromArgb(0x48, 0xFF, 0xFF, 0xFF));
+    }
+
     internal static FlyoutSurfacePalette ComputeFlyoutPalette(bool isDark, bool useDwmBackdrop, bool isTransparencyEnabled = true)
     {
         if (useDwmBackdrop)
         {
             if (isDark)
             {
+                // DWM's DWMSBT_TRANSIENTWINDOW uses Thin/Default Acrylic (~36% backdrop bleed,
+                // shifting from ~#353535 over black to ~#909090 over white). Native Windows 11
+                // shell flyouts (Quick Settings, Notification Center, Calendar) use Base Acrylic
+                // (~96% luminosity opacity, ~4% bleed: #292929/#323232 body, #202020/#2A2A2A
+                // footer, #1E1E1E/#262626 divider). Compositing ~90% charcoal tints + 2% noise
+                // over DWMSBT_TRANSIENTWINDOW matches native shell RGBs across all backgrounds.
                 return isTransparencyEnabled
                     ? new FlyoutSurfacePalette(
-                        BodyTint: ArgbColor.FromArgb(0x52, 0x00, 0x00, 0x00),
-                        Divider: ArgbColor.FromArgb(0x70, 0x00, 0x00, 0x00),
-                        FooterTint: ArgbColor.FromArgb(0x72, 0x00, 0x00, 0x00))
+                        BodyTint: ArgbColor.FromArgb(0xE5, 0x26, 0x26, 0x26),
+                        Divider: ArgbColor.FromArgb(0xE5, 0x1A, 0x1A, 0x1A),
+                        FooterTint: ArgbColor.FromArgb(0xE5, 0x1C, 0x1C, 0x1C))
                     : new FlyoutSurfacePalette(
                         BodyTint: ArgbColor.Transparent,
-                        Divider: ArgbColor.FromArgb(0x36, 0x00, 0x00, 0x00),
+                        Divider: ArgbColor.FromArgb(0x5A, 0x00, 0x00, 0x00),
                         FooterTint: ArgbColor.FromArgb(0x45, 0x00, 0x00, 0x00));
             }
 
             return isTransparencyEnabled
                 ? new FlyoutSurfacePalette(
-                    BodyTint: ArgbColor.FromArgb(0x18, 0xFF, 0xFF, 0xFF),
-                    Divider: ArgbColor.FromArgb(0x14, 0x00, 0x00, 0x00),
-                    FooterTint: ArgbColor.FromArgb(0x0E, 0x00, 0x00, 0x00))
+                    BodyTint: ArgbColor.FromArgb(0xC0, 0xFA, 0xFA, 0xFA),
+                    Divider: ArgbColor.FromArgb(0xC0, 0xD8, 0xD8, 0xD8),
+                    FooterTint: ArgbColor.FromArgb(0xC0, 0xED, 0xED, 0xED))
                 : new FlyoutSurfacePalette(
                     BodyTint: ArgbColor.Transparent,
-                    Divider: ArgbColor.FromArgb(0x14, 0x00, 0x00, 0x00),
+                    Divider: ArgbColor.FromArgb(0x18, 0x00, 0x00, 0x00),
                     FooterTint: ArgbColor.FromArgb(0x0E, 0x00, 0x00, 0x00));
         }
 
@@ -148,7 +174,7 @@ public sealed class SystemThemeService
                 FooterTint: ArgbColor.FromRgb(0x20, 0x20, 0x20))
             : new FlyoutSurfacePalette(
                 BodyTint: ArgbColor.FromRgb(0xF9, 0xF9, 0xF9),
-                Divider: ArgbColor.FromArgb(0x14, 0x00, 0x00, 0x00),
+                Divider: ArgbColor.FromRgb(0xE0, 0xE0, 0xE0),
                 FooterTint: ArgbColor.FromRgb(0xEE, 0xEE, 0xEE));
     }
 

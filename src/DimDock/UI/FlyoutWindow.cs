@@ -28,7 +28,7 @@ internal sealed class FlyoutWindow : IDisposable
     private const float ValueColWidth = 46f;
     private const float DividerHeight = 1f;
     private const float FooterHeight = 48f;
-    private const float EmptyStateHeight = 148f;
+    private const float EmptyStateHeight = 160f;
     private const nuint AnimTimerId = 1;
 
     private static bool s_classRegistered;
@@ -62,6 +62,7 @@ internal sealed class FlyoutWindow : IDisposable
     private readonly List<MonitorInfo> _subscribedMonitors = [];
 
     private IntPtr _hwnd;
+    private CompositionAcrylicBackdrop? _compositionAcrylic;
     private IntPtr _d2dFactory;
     private IntPtr _dwriteFactory;
     private IntPtr _rt;
@@ -300,16 +301,41 @@ internal sealed class FlyoutWindow : IDisposable
         var margins = new MARGINS(-1);
         NativeMethods.DwmExtendFrameIntoClientArea(_hwnd, ref margins);
 
-        int darkMode = _themeService.Current.IsAppDark ? 1 : 0;
+        bool isDark = _themeService.Current.IsAppDark;
+        bool isTransparencyEnabled = _themeService.Current.IsTransparencyEnabled;
+
+        int darkMode = isDark ? 1 : 0;
         NativeMethods.DwmSetWindowAttribute(_hwnd, NativeMethods.DWMWA_USE_IMMERSIVE_DARK_MODE, ref darkMode, sizeof(int));
 
         int cornerPref = NativeMethods.DWMWCP_ROUND;
         NativeMethods.DwmSetWindowAttribute(_hwnd, NativeMethods.DWMWA_WINDOW_CORNER_PREFERENCE, ref cornerPref, sizeof(int));
 
-        int backdrop = NativeMethods.DWMSBT_TRANSIENTWINDOW;
-        int hr = NativeMethods.DwmSetWindowAttribute(_hwnd, NativeMethods.DWMWA_SYSTEMBACKDROP_TYPE, ref backdrop, sizeof(int));
-        _isDwmBackdropActive = hr == 0;
-        _palette = _themeService.BuildPalette(useDwmBackdrop: _isDwmBackdropActive);
+        if (_compositionAcrylic is null)
+        {
+            NativeMethods.GetClientRect(_hwnd, out RECT rc);
+            uint w = (uint)Math.Max(1, rc.Width);
+            uint h = (uint)Math.Max(1, rc.Height);
+            _compositionAcrylic = CompositionAcrylicBackdrop.TryCreate(_hwnd, w, h, isDark, isTransparencyEnabled);
+        }
+        else if (!_compositionAcrylic.Update(isDark, isTransparencyEnabled))
+        {
+            _compositionAcrylic.Dispose();
+            _compositionAcrylic = null;
+        }
+
+        if (_compositionAcrylic is { IsActive: true })
+        {
+            _isDwmBackdropActive = true;
+            _palette = _themeService.BuildPalette(useDwmBackdrop: true, useCompositionAcrylic: true);
+        }
+        else
+        {
+            int backdrop = NativeMethods.DWMSBT_TRANSIENTWINDOW;
+            int hr = NativeMethods.DwmSetWindowAttribute(_hwnd, NativeMethods.DWMWA_SYSTEMBACKDROP_TYPE, ref backdrop, sizeof(int));
+            _isDwmBackdropActive = hr == 0;
+            _palette = _themeService.BuildPalette(useDwmBackdrop: _isDwmBackdropActive, useCompositionAcrylic: false);
+        }
+
         Invalidate();
     }
 
@@ -344,11 +370,16 @@ internal sealed class FlyoutWindow : IDisposable
         s_creatingFlyout = this;
         try
         {
-            // Match WPF WindowStyle="None" + WindowChrome (WS_POPUP without WS_CAPTION) so DWM
-            // renders the light, tight flyout shadow instead of a heavy active app-window shadow,
-            // while still supporting DWMWCP_ROUND and DWMSBT_TRANSIENTWINDOW Desktop Acrylic.
+            uint exStyle = NativeMethods.WS_EX_TOOLWINDOW | NativeMethods.WS_EX_TOPMOST;
+            if (CompositionAcrylicBackdrop.IsSupported)
+            {
+                exStyle |= NativeMethods.WS_EX_NOREDIRECTIONBITMAP;
+            }
+
+            // WS_POPUP without WS_CAPTION so DWM renders the light, tight flyout shadow
+            // with DWMWCP_ROUND and native Windows.UI.Composition Base Acrylic.
             _hwnd = NativeMethods.CreateWindowExW(
-                NativeMethods.WS_EX_TOOLWINDOW | NativeMethods.WS_EX_TOPMOST,
+                exStyle,
                 WindowClassName,
                 "Dim Dock",
                 NativeMethods.WS_POPUP | NativeMethods.WS_CLIPCHILDREN | NativeMethods.WS_CLIPSIBLINGS,
@@ -416,7 +447,7 @@ internal sealed class FlyoutWindow : IDisposable
                 textAlignment: Direct2D.DWRITE_TEXT_ALIGNMENT_CENTER, paragraphAlignment: Direct2D.DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         }
 
-        if (_rt == IntPtr.Zero)
+        if (_compositionAcrylic is not { IsActive: true } && _rt == IntPtr.Zero)
         {
             NativeMethods.GetClientRect(_hwnd, out RECT rc);
             uint w = (uint)Math.Max(1, rc.Width);
@@ -442,21 +473,71 @@ internal sealed class FlyoutWindow : IDisposable
         if (_hwnd == IntPtr.Zero || _disposed) return;
 
         EnsureDirect2DResources();
-        if (_rt == IntPtr.Zero || _solidBrush == IntPtr.Zero) return;
 
         NativeMethods.GetClientRect(_hwnd, out RECT clientRect);
         uint pixW = (uint)Math.Max(1, clientRect.Width);
         uint pixH = (uint)Math.Max(1, clientRect.Height);
-        Direct2D.Resize(_rt, pixW, pixH);
-        Direct2D.SetDpi(_rt, _dpi, _dpi);
-
         float scale = _dpi / 96f;
         float widthDip = pixW / scale;
         float heightDip = pixH / scale;
+        bool wantNoise = _isDwmBackdropActive && _themeService.Current.IsTransparencyEnabled;
+
+        if (_compositionAcrylic is { IsActive: true })
+        {
+            if (!_compositionAcrylic.BeginDraw(pixW, pixH, _dpi, out IntPtr dc)) return;
+
+            IntPtr dcBrush = IntPtr.Zero;
+            IntPtr dcNoise = IntPtr.Zero;
+            IntPtr prevRt = _rt;
+            IntPtr prevSolid = _solidBrush;
+            IntPtr prevNoise = _noiseBrush;
+            try
+            {
+                dcBrush = Direct2D.CreateSolidColorBrush(dc, _palette.TextPrimary);
+                if (dcBrush == IntPtr.Zero) return;
+                if (wantNoise)
+                {
+                    dcNoise = Direct2D.CreateNoiseBitmapBrush(dc, _dpi);
+                }
+
+                _rt = dc;
+                _solidBrush = dcBrush;
+                _noiseBrush = dcNoise;
+                RenderFrameContents(widthDip, heightDip, wantNoise);
+            }
+            finally
+            {
+                _rt = prevRt;
+                _solidBrush = prevSolid;
+                _noiseBrush = prevNoise;
+                Direct2D.Release(ref dcNoise);
+                Direct2D.Release(ref dcBrush);
+                _compositionAcrylic.EndDraw(ref dc);
+            }
+            return;
+        }
+
+        if (_rt == IntPtr.Zero || _solidBrush == IntPtr.Zero) return;
+
+        Direct2D.Resize(_rt, pixW, pixH);
+        Direct2D.SetDpi(_rt, _dpi, _dpi);
+        Direct2D.BeginDraw(_rt);
+        RenderFrameContents(widthDip, heightDip, wantNoise);
+
+        int hr = Direct2D.EndDraw(_rt);
+        if (hr == Direct2D.D2DERR_RECREATE_TARGET)
+        {
+            ReleaseRenderTarget();
+        }
+    }
+
+    private void RenderFrameContents(float widthDip, float heightDip, bool wantNoise)
+    {
         float bodyHeight = Math.Max(0f, heightDip - DividerHeight - FooterHeight);
 
-        Direct2D.BeginDraw(_rt);
         Direct2D.Clear(_rt, ArgbColor.Transparent);
+
+        bool drawNoise = wantNoise && _noiseBrush != IntPtr.Zero;
 
         // 1. Body surface tint + 2% Acrylic noise
         var bodyRect = new D2D1_RECT_F(0f, 0f, widthDip, bodyHeight);
@@ -465,7 +546,7 @@ internal sealed class FlyoutWindow : IDisposable
             Direct2D.SetSolidColorBrushColor(_solidBrush, _palette.BodyTint);
             Direct2D.FillRectangle(_rt, bodyRect, _solidBrush);
         }
-        if (_noiseBrush != IntPtr.Zero)
+        if (drawNoise)
         {
             Direct2D.FillRectangle(_rt, bodyRect, _noiseBrush);
         }
@@ -512,9 +593,12 @@ internal sealed class FlyoutWindow : IDisposable
         // 4. 48px Footer
         float footerTop = bodyHeight + DividerHeight;
         var footerRect = new D2D1_RECT_F(0f, footerTop, widthDip, heightDip);
-        Direct2D.SetSolidColorBrushColor(_solidBrush, _palette.FooterTint);
-        Direct2D.FillRectangle(_rt, footerRect, _solidBrush);
-        if (_noiseBrush != IntPtr.Zero)
+        if (_palette.FooterTint.A > 0)
+        {
+            Direct2D.SetSolidColorBrushColor(_solidBrush, _palette.FooterTint);
+            Direct2D.FillRectangle(_rt, footerRect, _solidBrush);
+        }
+        if (drawNoise)
         {
             Direct2D.FillRectangle(_rt, footerRect, _noiseBrush);
         }
@@ -540,12 +624,6 @@ internal sealed class FlyoutWindow : IDisposable
                 : (_linkHovered ? _palette.TextPrimary : _palette.TextMuted);
             Direct2D.SetSolidColorBrushColor(_solidBrush, iconColor);
             Direct2D.DrawText(_rt, "\uE71B", _fmtIcon14, linkRect, _solidBrush);
-        }
-
-        int hr = Direct2D.EndDraw(_rt);
-        if (hr == Direct2D.D2DERR_RECREATE_TARGET)
-        {
-            ReleaseRenderTarget();
         }
     }
 
@@ -1162,6 +1240,9 @@ internal sealed class FlyoutWindow : IDisposable
         Direct2D.Release(ref _fmtButton);
         Direct2D.Release(ref _dwriteFactory);
         Direct2D.Release(ref _d2dFactory);
+
+        _compositionAcrylic?.Dispose();
+        _compositionAcrylic = null;
 
         if (_hwnd != IntPtr.Zero)
         {
